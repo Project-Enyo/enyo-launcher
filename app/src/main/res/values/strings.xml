@@ -123,10 +123,11 @@
     <string name="app_uninstall">Uninstall</string>
     <string name="dock_pin">Pin to dock</string>
     <string name="dock_app_actions">App actions</string>
+    <string name="dock_folder_actions">Folder actions</string>
     <string name="dock_move_earlier">Move earlier in dock</string>
     <string name="dock_move_later">Move later in dock</string>
     <string name="dock_unpin">Unpin from dock</string>
-    <string name="dock_full">The dock holds five apps.</string>
+    <string name="dock_full">The dock holds five apps or folders.</string>
     <string name="dock_empty">Pin apps to your dock</string>
     <string name="clear_search">Clear search</string>
     <string name="search_history_recent">Recent searches</string>

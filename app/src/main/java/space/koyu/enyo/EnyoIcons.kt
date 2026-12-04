@@ -360,14 +360,14 @@ private fun extractLegacyForeground(bitmap: Bitmap, padding: Int, tolerance: Int
 }
 
 @Composable
-internal fun MessagesAppIcon() {
+internal fun MessagesAppIcon(displaySize: androidx.compose.ui.unit.Dp = LocalTokens.current.iconSize) {
     val tokens = LocalTokens.current
     Box(
-        Modifier.size(tokens.iconSize)
-            .background(tokens.accentContainer, RoundedCornerShape(tokens.iconRadius)),
+        Modifier.size(displaySize)
+            .background(tokens.accentContainer, RoundedCornerShape(tokens.iconRadius * (displaySize / tokens.iconSize))),
         contentAlignment = Alignment.Center
     ) {
-        EnyoGlyph(Glyph.Messages, Modifier.size(tokens.appGlyphSize))
+        EnyoGlyph(Glyph.Messages, Modifier.size(minOf(tokens.appGlyphSize, displaySize * 0.55f)))
     }
 }
 

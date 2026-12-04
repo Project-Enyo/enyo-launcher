@@ -35,27 +35,6 @@ internal fun Context.todayActionKind(intent: Intent?): TodayWidget? {
     return TodayWidget.entries.firstOrNull { it.name == intent.getStringExtra(todayKindExtra) }
 }
 
-private data class TodayEvent(val id: Long, val title: String, val begin: Long, val end: Long)
-
-private fun nextEvent(context: Context): TodayEvent? {
-    if (context.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
-    val now = System.currentTimeMillis()
-    return runCatching {
-        CalendarContract.Instances.query(
-            context.contentResolver,
-            arrayOf(CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.END),
-            now, now + 30L * DateUtils.DAY_IN_MILLIS
-        )?.use { cursor ->
-            var best: TodayEvent? = null
-            while (cursor.moveToNext()) {
-                val event = TodayEvent(cursor.getLong(0), cursor.getString(1).orEmpty(), cursor.getLong(2), cursor.getLong(3))
-                if (event.end >= now && (best == null || event.begin < best.begin)) best = event
-            }
-            best
-        }
-    }.getOrNull()
-}
-
 private data class TodayActionItem(val label: String, val glyph: Glyph, val summary: String? = null, val intents: List<Intent>)
 
 /** The actions behind a tapped Today widget, each opening the matching Android screen or app. */
@@ -65,7 +44,7 @@ internal fun TodayActionSheet(kind: TodayWidget, openInternet: () -> Unit, close
     val tokens = LocalTokens.current
     var failed by remember { mutableStateOf(false) }
     val event by produceState<TodayEvent?>(null, kind) {
-        if (kind == TodayWidget.Calendar) value = withContext(Dispatchers.IO) { nextEvent(context) }
+        if (kind == TodayWidget.Calendar) value = withContext(Dispatchers.IO) { upcomingTodayEvent(context, System.currentTimeMillis()) }
     }
     val items = when (kind) {
         TodayWidget.Clock -> listOf(
@@ -87,7 +66,8 @@ internal fun TodayActionSheet(kind: TodayWidget, openInternet: () -> Unit, close
             event?.let {
                 TodayActionItem(
                     it.title.ifBlank { stringResource(R.string.calendar_untitled) }, Glyph.Calendar,
-                    summary = DateUtils.formatDateRange(context, it.begin, it.end, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_ALL),
+                    summary = DateUtils.formatDateRange(context, it.begin, it.end, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_ALL or
+                        if (it.allDay) DateUtils.FORMAT_UTC else DateUtils.FORMAT_SHOW_TIME),
                     intents = listOf(Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, it.id))
                         .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, it.begin).putExtra(CalendarContract.EXTRA_EVENT_END_TIME, it.end))
                 )

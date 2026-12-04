@@ -15,11 +15,16 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.CalendarContract
+import android.text.format.DateUtils
 import android.view.View
 import android.util.TypedValue
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.toArgb
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.util.Date
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,15 +86,37 @@ internal fun Intent.batteryReading(): BatteryReading? {
 internal fun readBattery(context: Context): BatteryReading? =
     context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.batteryReading()
 
-internal fun nextTodayEvent(context: Context, start: Long): String? {
+internal data class TodayEvent(val id: Long, val title: String, val begin: Long, val end: Long, val allDay: Boolean)
+
+/**
+ * The event the Today calendar shows. Timed events beginning within two hours (or already running) come first;
+ * an all-day event of the current day is shown only between 8 and 12 o'clock; otherwise the next timed event.
+ */
+internal fun upcomingTodayEvent(context: Context, now: Long): TodayEvent? {
     if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return null
-    return runCatching {
-        CalendarContract.Instances.query(
-            context.contentResolver, arrayOf(CalendarContract.Instances.TITLE),
-            start, start + 30L * 24 * 60 * 60 * 1000
-        )?.use { if (it.moveToFirst()) it.getString(0) else null }
+    return runCatching<TodayEvent?> {
+        val events: List<TodayEvent> = CalendarContract.Instances.query(
+            context.contentResolver,
+            arrayOf(CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END, CalendarContract.Instances.ALL_DAY),
+            now - DateUtils.DAY_IN_MILLIS, now + 30L * DateUtils.DAY_IN_MILLIS
+        )?.use { cursor ->
+            buildList<TodayEvent> {
+                while (cursor.moveToNext()) add(TodayEvent(cursor.getLong(0), cursor.getString(1).orEmpty(),
+                    cursor.getLong(2), cursor.getLong(3), cursor.getInt(4) != 0))
+            }
+        } ?: return@runCatching null
+        val timed = events.filter { !it.allDay && it.end > now }.minByOrNull { it.begin }
+        if (timed != null && timed.begin <= now + 2 * DateUtils.HOUR_IN_MILLIS) return@runCatching timed
+        val local = ZonedDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault())
+        // All-day instances span UTC midnights, so the local date is compared in UTC.
+        val today = local.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val allDay = if (local.hour in 8 until 12) events.filter { it.allDay && it.begin <= today && it.end > today }.minByOrNull { it.begin } else null
+        allDay ?: timed
     }.getOrNull()
 }
+
+internal fun nextTodayEvent(context: Context, start: Long): String? = upcomingTodayEvent(context, start)?.title
 
 internal fun publishTodayWidget(context: Context, kind: TodayWidget, calendarEvent: String? = null) {
     val manager = AppWidgetManager.getInstance(context)
