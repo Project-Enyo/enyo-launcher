@@ -54,28 +54,40 @@ import kotlinx.coroutines.flow.map
 
 internal val dockApps = stringPreferencesKey("dock_apps")
 
-internal fun Context.pins() = appearancePreferences.data.map {
-    it[dockApps].orEmpty().lineSequence().mapNotNull(ComponentName::unflattenFromString).distinct().take(dockCapacity).toList()
+/** Launcher folders that can sit in the dock beside apps. Their keys hold no slash, so they never parse as components. */
+internal enum class DockFolder(val key: String) { Messages("folder:messages"), Transit("folder:transit") }
+
+/** One dock cell: an app, or a folder that opens its picker. */
+internal sealed interface DockEntry { val key: String }
+internal data class DockApp(val app: LauncherActivityInfo) : DockEntry {
+    override val key: String get() = app.componentName.flattenToString()
+}
+/** [icon] is the app whose icon stands for the folder; without one the Messages icon is drawn. */
+internal data class DockFolderEntry(val folder: DockFolder, val icon: LauncherActivityInfo?) : DockEntry {
+    override val key: String get() = folder.key
 }
 
-internal suspend fun Context.changePin(component: ComponentName, pin: Boolean, installed: Set<ComponentName>) {
+private fun dockKeys(saved: String?) = saved.orEmpty().lineSequence()
+    .filter { key -> DockFolder.entries.any { it.key == key } || ComponentName.unflattenFromString(key) != null }
+    .distinct()
+
+internal fun Context.pins() = appearancePreferences.data.map { dockKeys(it[dockApps]).take(dockCapacity).toList() }
+
+internal suspend fun Context.changePin(key: String, pin: Boolean, available: Set<String>) {
     appearancePreferences.edit { prefs ->
-        val saved = prefs[dockApps].orEmpty().lineSequence().mapNotNull(ComponentName::unflattenFromString)
-            .filter { it in installed }.distinct().map { it.flattenToString() }.toList()
-        val name = component.flattenToString()
-        val updated = if (pin) (saved + name).distinct().take(dockCapacity) else saved - name
+        val saved = dockKeys(prefs[dockApps]).filter { it in available }.toList()
+        val updated = if (pin) (saved + key).distinct().take(dockCapacity) else saved - key
         prefs[dockApps] = updated.joinToString("\n")
     }
 }
 
-internal suspend fun Context.movePin(component: ComponentName, anchor: ComponentName, after: Boolean) {
+internal suspend fun Context.movePin(key: String, anchor: String, after: Boolean) {
     appearancePreferences.edit { prefs ->
-        val saved = prefs[dockApps].orEmpty().lineSequence().mapNotNull(ComponentName::unflattenFromString)
-            .distinct().take(dockCapacity).toMutableList()
-        if (component !in saved || anchor !in saved || component == anchor) return@edit
-        saved.remove(component)
-        saved.add(saved.indexOf(anchor) + if (after) 1 else 0, component)
-        prefs[dockApps] = saved.joinToString("\n") { it.flattenToString() }
+        val saved = dockKeys(prefs[dockApps]).take(dockCapacity).toMutableList()
+        if (key !in saved || anchor !in saved || key == anchor) return@edit
+        saved.remove(key)
+        saved.add(saved.indexOf(anchor) + if (after) 1 else 0, key)
+        prefs[dockApps] = saved.joinToString("\n")
     }
 }
 
@@ -89,6 +101,8 @@ internal fun AppsGrid(
     extraIndex: Int,
     extra: @Composable () -> Unit,
     onAtTopChanged: (Boolean) -> Unit,
+    /** Changing this scrolls the grid back to the top, so returning to the launcher starts at the first apps. */
+    scrollReset: Int = 0,
     tile: @Composable (LauncherActivityInfo) -> Unit
 ) {
     val tokens = LocalTokens.current
@@ -118,6 +132,7 @@ internal fun AppsGrid(
         if (entries <= preparedTileLimit) {
             val state = rememberScrollState()
             LaunchedEffect(state) { snapshotFlow { !state.canScrollBackward }.collect { reportTop(it) } }
+            LaunchedEffect(state, scrollReset) { state.scrollTo(0) }
             Column(
                 collection.verticalScroll(state).padding(tokens.margin),
                 verticalArrangement = Arrangement.spacedBy(tokens.gap)
@@ -128,6 +143,7 @@ internal fun AppsGrid(
             val cache = remember { LazyLayoutCacheWindow(aheadFraction = 0.50f, behindFraction = 0.30f) }
             val state = rememberLazyListState(cacheWindow = cache)
             LaunchedEffect(state) { snapshotFlow { !state.canScrollBackward }.collect { reportTop(it) } }
+            LaunchedEffect(state, scrollReset) { state.scrollToItem(0) }
             LazyColumn(
                 modifier = collection,
                 state = state,
@@ -188,24 +204,25 @@ internal fun AppFolder(
 
 @Composable
 internal fun PinnedDock(
-    apps: List<LauncherActivityInfo>,
+    apps: List<DockEntry>,
     browse: () -> Unit,
-    open: (LauncherActivityInfo) -> Unit,
-    actions: (LauncherActivityInfo) -> Unit,
-    labels: Map<ComponentName, String>,
-    move: (ComponentName, ComponentName, Boolean) -> Unit,
-    remove: (ComponentName) -> Unit
+    open: (DockEntry) -> Unit,
+    actions: (DockEntry) -> Unit,
+    labelOf: (DockEntry) -> String,
+    move: (String, String, Boolean) -> Unit,
+    remove: (String) -> Unit
 ) {
     val tokens = LocalTokens.current
-    val components = remember(apps) { apps.map { it.componentName } }
+    val components = remember(apps) { apps.map { it.key } }
     val movePin by rememberUpdatedState(move)
     val removePin by rememberUpdatedState(remove)
-    var dragged by remember(components) { mutableStateOf<ComponentName?>(null) }
+    var dragged by remember(components) { mutableStateOf<String?>(null) }
     var offset by remember(components) { mutableStateOf(Offset.Zero) }
     val earlier = stringResource(R.string.dock_move_earlier)
     val later = stringResource(R.string.dock_move_later)
     val unpin = stringResource(R.string.dock_unpin)
     val appActions = stringResource(R.string.dock_app_actions)
+    val folderActions = stringResource(R.string.dock_folder_actions)
     val haptics = LocalHapticFeedback.current
     if (apps.isEmpty()) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -262,9 +279,9 @@ internal fun PinnedDock(
                         .padding(horizontal = horizontalPadding, vertical = padding)
                 ) {
                     apps.forEachIndexed { index, app ->
-                        val component = app.componentName
+                        val component = app.key
                         key(component) {
-                            val label = labels[component].orEmpty()
+                            val label = labelOf(app)
                             Box(
                                 Modifier.width(cell).height(rowHeight)
                                     .zIndex(if (dragged == component) 1f else 0f)
@@ -308,7 +325,7 @@ internal fun PinnedDock(
                                     .semantics {
                                         contentDescription = label
                                         customActions = buildList {
-                                            add(CustomAccessibilityAction(appActions) { actions(app); true })
+                                            add(CustomAccessibilityAction(if (app is DockApp) appActions else folderActions) { actions(app); true })
                                             if (index > 0) add(CustomAccessibilityAction(earlier) {
                                                 movePin(component, components[index - 1], false)
                                                 true
@@ -321,7 +338,13 @@ internal fun PinnedDock(
                                         }
                                     },
                                 contentAlignment = Alignment.Center
-                            ) { AppIcon(app, displaySize = iconSize, label = label) }
+                            ) {
+                                when (app) {
+                                    is DockApp -> AppIcon(app.app, displaySize = iconSize, label = label)
+                                    is DockFolderEntry -> app.icon?.let { AppIcon(it, displaySize = iconSize, label = label) }
+                                        ?: MessagesAppIcon(iconSize)
+                                }
+                            }
                         }
                     }
                 }

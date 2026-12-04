@@ -123,10 +123,11 @@
     <string name="app_uninstall">Deinstallieren</string>
     <string name="dock_pin">Im Dock anheften</string>
     <string name="dock_app_actions">App Aktionen</string>
+    <string name="dock_folder_actions">Ordner Aktionen</string>
     <string name="dock_move_earlier">Im Dock nach vorne verschieben</string>
     <string name="dock_move_later">Im Dock nach hinten verschieben</string>
     <string name="dock_unpin">Vom Dock lösen</string>
-    <string name="dock_full">Im Dock ist Platz für fünf Apps.</string>
+    <string name="dock_full">Im Dock ist Platz für fünf Apps oder Ordner.</string>
     <string name="dock_empty">Apps im Dock anheften</string>
     <string name="clear_search">Suche leeren</string>
     <string name="search_history_recent">Letzte Suchen</string>

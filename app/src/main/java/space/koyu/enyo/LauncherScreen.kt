@@ -171,8 +171,20 @@ internal fun LauncherScreen(
     var transitPicker by remember { mutableStateOf(false) }
     var appMenu by remember { mutableStateOf<LauncherActivityInfo?>(null) }
     val pins by remember(context) { context.pins() }.collectAsState(emptyList())
-    val installed = remember(apps) { apps.map { it.componentName }.toSet() }
-    val pinned = remember(apps, pins) { pins.mapNotNull { id -> apps.firstOrNull { it.componentName == id } } }
+    var folderMenu by remember { mutableStateOf<DockFolder?>(null) }
+    val available = remember(apps, transit) {
+        apps.map { it.componentName.flattenToString() }.toSet() + DockFolder.Messages.key +
+            if (transit.isNotEmpty()) setOf(DockFolder.Transit.key) else emptySet()
+    }
+    val pinned = remember(apps, transit, pins) {
+        pins.mapNotNull { key ->
+            when (key) {
+                DockFolder.Messages.key -> DockFolderEntry(DockFolder.Messages, null)
+                DockFolder.Transit.key -> transit.firstOrNull()?.let { DockFolderEntry(DockFolder.Transit, it) }
+                else -> apps.firstOrNull { it.componentName.flattenToString() == key }?.let(::DockApp)
+            }
+        }
+    }
     val pages = listOf(R.string.today, R.string.apps, R.string.cards, R.string.inbox, R.string.quick)
     val pager = rememberPagerState(initialPage = 2) { pages.size }
     val scope = rememberCoroutineScope()
@@ -180,7 +192,7 @@ internal fun LauncherScreen(
     var query by remember { mutableStateOf(TextFieldValue()) }
     var searchPullFraction by remember { mutableFloatStateOf(0f) }
     var appsAtTop by remember { mutableStateOf(true) }
-    val searchVisible = surface == 1 && !transitPicker && !messagesPicker && appMenu == null
+    val searchVisible = surface == 1 && !transitPicker && !messagesPicker && appMenu == null && folderMenu == null
     // The reveal follows the pull outside composition, so dragging and animating never recompose the launcher.
     val searchReveal = remember { Animatable(0f) }
     LaunchedEffect(searchVisible) {
@@ -291,7 +303,7 @@ internal fun LauncherScreen(
     )
     appMenu?.let { app ->
         val component = app.componentName
-        val pinnedApp = component in pins
+        val pinnedApp = component.flattenToString() in pins
         val canUninstall = app.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM == 0
         EnyoSheet(app.label.toString(), { appMenu = null }) {
             TextButton(onClick = {
@@ -308,10 +320,23 @@ internal fun LauncherScreen(
                 enabled = pinnedApp || pinned.size < dockCapacity,
                 onClick = {
                     appMenu = null
-                    scope.launch { context.changePin(component, !pinnedApp, installed) }
+                    scope.launch { context.changePin(component.flattenToString(), !pinnedApp, available) }
                 }
             ) { Text(stringResource(if (pinnedApp) R.string.dock_unpin else R.string.dock_pin)) }
             if (!pinnedApp && pinned.size >= dockCapacity) Text(stringResource(R.string.dock_full), style = tokens.secondary)
+        }
+    }
+    folderMenu?.let { folder ->
+        val pinnedFolder = folder.key in pins
+        EnyoSheet(if (folder == DockFolder.Messages) messagesLabel else transitLabel, { folderMenu = null }) {
+            TextButton(
+                enabled = pinnedFolder || pinned.size < dockCapacity,
+                onClick = {
+                    folderMenu = null
+                    scope.launch { context.changePin(folder.key, !pinnedFolder, available) }
+                }
+            ) { Text(stringResource(if (pinnedFolder) R.string.dock_unpin else R.string.dock_pin)) }
+            if (!pinnedFolder && pinned.size >= dockCapacity) Text(stringResource(R.string.dock_full), style = tokens.secondary)
         }
     }
     BackHandler(surface != 0 || pager.currentPage != 2) {
@@ -319,7 +344,7 @@ internal fun LauncherScreen(
     }
     // Remembered tile content keeps one lambda instance, so launcher recompositions never rerun every app tile.
     val messagesTile = remember<@Composable () -> Unit>(messagesLabel) {
-        { AppTile(messagesLabel, { messagesPicker = true }) { MessagesAppIcon() } }
+        { AppTile(messagesLabel, { messagesPicker = true }, { folderMenu = DockFolder.Messages }) { MessagesAppIcon() } }
     }
     val appTile = remember<@Composable (LauncherActivityInfo) -> Unit>(transitLabel, labels, openAppAction) {
         { app ->
@@ -327,7 +352,7 @@ internal fun LauncherScreen(
             AppTile(
                 label = if (consolidated) transitLabel else labels[app.componentName].orEmpty(),
                 open = { if (consolidated) transitPicker = true else openAppAction(app) },
-                actions = if (consolidated) null else ({ appMenu = app })
+                actions = if (consolidated) ({ folderMenu = DockFolder.Transit }) else ({ appMenu = app })
             ) { AppIcon(app, label = labels[app.componentName]) }
         }
     }
@@ -387,14 +412,26 @@ internal fun LauncherScreen(
                 // Each page lives in its own view, so a swipe leaves the page semantics trees untouched.
                 PageHost { when (page) {
                     0 -> TodayBoard(foreground, pager.settledPage == 0 && screen !in fullScreens, weatherTap)
-                    1 -> AppsGrid(library, messagesIndex, onAtTopChanged = { appsAtTop = it }, extra = messagesTile, tile = appTile)
+                    1 -> AppsGrid(library, messagesIndex, onAtTopChanged = { appsAtTop = it }, scrollReset = foreground, extra = messagesTile, tile = appTile)
                     2 -> Column(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f)) { CardsPage(apps, openAppAction, cardsFocus, !searchPulling) }
                         PinnedDock(
                             pinned, { scope.launch { pager.animateScrollToPage(1) } },
-                            openAppAction, { appMenu = it }, labels,
-                            move = { component, anchor, after -> scope.launch { context.movePin(component, anchor, after) } },
-                            remove = { component -> scope.launch { context.changePin(component, false, installed) } }
+                            open = { entry ->
+                                when (entry) {
+                                    is DockApp -> openAppAction(entry.app)
+                                    is DockFolderEntry -> if (entry.folder == DockFolder.Messages) messagesPicker = true else transitPicker = true
+                                }
+                            },
+                            actions = { entry -> if (entry is DockApp) appMenu = entry.app else if (entry is DockFolderEntry) folderMenu = entry.folder },
+                            labelOf = { entry ->
+                                when (entry) {
+                                    is DockApp -> labels[entry.app.componentName].orEmpty()
+                                    is DockFolderEntry -> if (entry.folder == DockFolder.Messages) messagesLabel else transitLabel
+                                }
+                            },
+                            move = { key, anchor, after -> scope.launch { context.movePin(key, anchor, after) } },
+                            remove = { key -> scope.launch { context.changePin(key, false, available) } }
                         )
                     }
                     3 -> InboxPage(apps, openAppAction)
